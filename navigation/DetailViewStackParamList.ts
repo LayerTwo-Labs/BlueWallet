@@ -37,6 +37,10 @@ export type DetailViewStackParamList = {
   WalletsList: { onBarScanned?: string };
   WalletTransactions: { isLoading?: boolean; walletID: string; walletType: string; onBarScanned?: string };
   WalletDetails: { walletID: string };
+  BitAssetsWallet: { walletID: string };
+  BitAssetsTools: { walletID: string };
+  LiquidWallet: { walletID: string };
+  LiquidTools: { walletID: string };
   TransactionDetails: { tx: Transaction; hash: string; walletID: string };
   TransactionStatus: { hash: string; walletID?: string };
   CPFP: {

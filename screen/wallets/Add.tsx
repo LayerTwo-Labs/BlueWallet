@@ -22,11 +22,36 @@ import { useExtendedNavigation } from '../../hooks/useExtendedNavigation';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { AddWalletStackParamList } from '../../navigation/AddWalletStack';
 import { RouteProp, useRoute } from '@react-navigation/native';
+import { isEmulatorSync } from 'react-native-device-info';
 import SafeAreaScrollView from '../../components/SafeAreaScrollView';
 import { BlueSpacing20, BlueSpacing40 } from '../../components/BlueSpacing';
 import { hexToUint8Array, uint8ArrayToHex } from '../../blue_modules/uint8array-extras';
 import { LightningArkWallet } from '../../class/wallets/lightning-ark-wallet.ts';
 import { resetScanWasBBQR } from '../../helpers/scan-qr.ts';
+import { BitAssetsWallet } from '../../class/wallets/bitassets-wallet';
+import { validateBitAssetsRpcUrl } from '../../blue_modules/BitAssetsWalletForms';
+import { REDWALLET_SIGNET_BITASSETS_RPC_URL } from '../../helpers/redwalletSignetEndpoints.generated';
+import { LiquidWallet } from '../../class/wallets/liquid-wallet';
+import { normalizeLiquidError } from '../../blue_modules/LiquidWalletForms';
+
+const DEFAULT_BITASSETS_RPC_URL = (() => {
+  if (Platform.OS === 'android') {
+    try {
+      if (!isEmulatorSync()) return REDWALLET_SIGNET_BITASSETS_RPC_URL;
+    } catch {
+      return REDWALLET_SIGNET_BITASSETS_RPC_URL;
+    }
+    return 'http://10.0.2.2:6004';
+  }
+  if (Platform.OS === 'ios') {
+    try {
+      if (!isEmulatorSync()) return REDWALLET_SIGNET_BITASSETS_RPC_URL;
+    } catch {
+      // Fall through to the simulator/local default if device detection is unavailable.
+    }
+  }
+  return 'http://127.0.0.1:6004';
+})();
 
 enum ButtonSelected {
   // @ts-ignore: Return later to update
@@ -35,11 +60,14 @@ enum ButtonSelected {
   OFFCHAIN = Chain.OFFCHAIN,
   VAULT = 'VAULT',
   ARK = 'ARK',
+  BITASSETS = 'BITASSETS',
+  LIQUID = 'LIQUID',
 }
 
 interface State {
   isLoading: boolean;
   walletBaseURI: string;
+  bitAssetsRpcUrl: string;
   selectedIndex: number;
   label: string;
   selectedWalletType: ButtonSelected;
@@ -48,6 +76,7 @@ interface State {
 const ActionTypes = {
   SET_LOADING: 'SET_LOADING',
   SET_WALLET_BASE_URI: 'SET_WALLET_BASE_URI',
+  SET_BITASSETS_RPC_URL: 'SET_BITASSETS_RPC_URL',
   SET_SELECTED_INDEX: 'SET_SELECTED_INDEX',
   SET_LABEL: 'SET_LABEL',
   SET_SELECTED_WALLET_TYPE: 'SET_SELECTED_WALLET_TYPE',
@@ -74,6 +103,7 @@ const index2walletType: Record<number, { text: string; subtitle: string; walletT
 const initialState: State = {
   isLoading: true,
   walletBaseURI: '',
+  bitAssetsRpcUrl: '',
   selectedIndex: 0,
   label: '',
   selectedWalletType: ButtonSelected.ONCHAIN,
@@ -85,6 +115,8 @@ const walletReducer = (state: State, action: TAction): State => {
       return { ...state, isLoading: action.payload };
     case ActionTypes.SET_WALLET_BASE_URI:
       return { ...state, walletBaseURI: action.payload };
+    case ActionTypes.SET_BITASSETS_RPC_URL:
+      return { ...state, bitAssetsRpcUrl: action.payload };
     case ActionTypes.SET_SELECTED_INDEX:
       return { ...state, selectedIndex: action.payload, selectedWalletType: ButtonSelected.ONCHAIN };
     case ActionTypes.SET_LABEL:
@@ -109,6 +141,7 @@ const WalletsAdd: React.FC = () => {
   const [backdoorPressed, setBackdoorPressed] = useState(0);
   const isLoading = state.isLoading;
   const walletBaseURI = state.walletBaseURI;
+  const bitAssetsRpcUrl = state.bitAssetsRpcUrl;
   const selectedIndex = state.selectedIndex;
   const label = state.label;
   const selectedWalletType = state.selectedWalletType;
@@ -180,6 +213,7 @@ const WalletsAdd: React.FC = () => {
   );
 
   const isTestnet = networkType !== 'mainnet';
+  const showLiquidWallet = isTestnet;
 
   const toolTipActions = useMemo(() => {
     const walletSubactions: Action[] = [
@@ -297,6 +331,10 @@ const WalletsAdd: React.FC = () => {
     dispatch({ type: 'SET_WALLET_BASE_URI', payload: value });
   };
 
+  const setBitAssetsRpcUrl = (value: string) => {
+    dispatch({ type: 'SET_BITASSETS_RPC_URL', payload: value });
+  };
+
   const setSelectedIndex = (value: number) => {
     dispatch({ type: 'SET_SELECTED_INDEX', payload: value });
   };
@@ -316,6 +354,10 @@ const WalletsAdd: React.FC = () => {
       createLightningWallet();
     } else if (selectedWalletType === ButtonSelected.ARK) {
       createLightningArkWallet();
+    } else if (selectedWalletType === ButtonSelected.BITASSETS) {
+      createBitAssetsWallet();
+    } else if (selectedWalletType === ButtonSelected.LIQUID) {
+      createLiquidWallet();
     } else if (selectedWalletType === ButtonSelected.ONCHAIN) {
       let w: HDSegwitBech32Wallet | HDLegacyP2PKHWallet | HDTaprootWallet;
 
@@ -428,6 +470,50 @@ const WalletsAdd: React.FC = () => {
     });
   };
 
+  const createBitAssetsWallet = async () => {
+    const wallet = new BitAssetsWallet();
+    wallet.setLabel(label || 'BitAssets');
+    try {
+      await wallet.generate(validateBitAssetsRpcUrl(bitAssetsRpcUrl));
+    } catch (Err: any) {
+      setIsLoading(false);
+      if (__DEV__) {
+        console.warn('bitassets create failure', Err);
+      }
+      return presentAlert({ message: Err.message ?? 'Could not create BitAssets wallet' });
+    }
+
+    addWallet(wallet);
+    await saveToDisk();
+
+    triggerHapticFeedback(HapticFeedbackTypes.NotificationSuccess);
+    navigate('PleaseBackup', {
+      walletID: wallet.getID(),
+    });
+  };
+
+  const createLiquidWallet = async () => {
+    const wallet = new LiquidWallet();
+    wallet.setLabel(label || 'Liquid (ID5)');
+
+    try {
+      await wallet.generate();
+    } catch (Err: any) {
+      setIsLoading(false);
+      if (__DEV__) {
+        console.warn('liquid create failure', normalizeLiquidError(Err));
+      }
+      const userMessage = normalizeLiquidError(Err);
+      return presentAlert({ message: userMessage || 'Could not create Liquid wallet' });
+    }
+
+    addWallet(wallet);
+    await saveToDisk();
+
+    triggerHapticFeedback(HapticFeedbackTypes.NotificationSuccess);
+    goBack();
+  };
+
   const navigateToImportWallet = () => {
     navigate('ImportWallet');
   };
@@ -435,6 +521,19 @@ const WalletsAdd: React.FC = () => {
   const handleOnVaultButtonPressed = () => {
     Keyboard.dismiss();
     confirmResetEntropy(ButtonSelected.VAULT);
+  };
+
+  const handleOnBitAssetsButtonPressed = () => {
+    Keyboard.dismiss();
+    if (!bitAssetsRpcUrl.trim() && DEFAULT_BITASSETS_RPC_URL) {
+      setBitAssetsRpcUrl(DEFAULT_BITASSETS_RPC_URL);
+    }
+    confirmResetEntropy(ButtonSelected.BITASSETS);
+  };
+
+  const handleOnLiquidButtonPressed = () => {
+    Keyboard.dismiss();
+    confirmResetEntropy(ButtonSelected.LIQUID);
   };
 
   const handleOnBitcoinButtonPressed = () => {
@@ -500,6 +599,24 @@ const WalletsAdd: React.FC = () => {
             onPress={handleOnVaultButtonPressed}
             size={styles.button}
           />
+          {isTestnet ? (
+            <WalletButton
+              buttonType="BitAssets"
+              testID="ActivateBitAssetsButton"
+              active={selectedWalletType === ButtonSelected.BITASSETS}
+              onPress={handleOnBitAssetsButtonPressed}
+              size={styles.button}
+            />
+          ) : null}
+          {showLiquidWallet ? (
+            <WalletButton
+              buttonType="Liquid"
+              testID="ActivateLiquidButton"
+              active={selectedWalletType === ButtonSelected.LIQUID}
+              onPress={handleOnLiquidButtonPressed}
+              size={styles.button}
+            />
+          ) : null}
           {!isTestnet && backdoorPressed >= 20 ? (
             <WalletButton
               buttonType="LightningArk"
@@ -539,6 +656,41 @@ const WalletsAdd: React.FC = () => {
             </>
           )}
 
+          {selectedWalletType === ButtonSelected.BITASSETS && (
+            <>
+              <BlueSpacing20 />
+              <BlueFormLabel>BitAssets RPC URL</BlueFormLabel>
+              <View style={[styles.lndUri, stylesHook.lndUri]}>
+                <TextInput
+                  testID="BitAssetsRpcUrlInput"
+                  value={bitAssetsRpcUrl}
+                  onChangeText={setBitAssetsRpcUrl}
+                  onSubmitEditing={Keyboard.dismiss}
+                  placeholder={DEFAULT_BITASSETS_RPC_URL}
+                  clearButtonMode="while-editing"
+                  autoCapitalize="none"
+                  textContentType="URL"
+                  autoCorrect={false}
+                  placeholderTextColor="#81868e"
+                  style={styles.textInputCommon}
+                  editable={!isLoading}
+                  underlineColorAndroid="transparent"
+                />
+              </View>
+            </>
+          )}
+
+          {selectedWalletType === ButtonSelected.LIQUID && (
+            <>
+              <BlueSpacing20 />
+              <BlueFormLabel>{loc.wallets.add_liquid || 'Liquid (L-BTC)'}</BlueFormLabel>
+              <BlueText style={styles.liquidRpcExplain}>
+                {loc.wallets.add_liquid_explain ||
+                  'Creates a phone-local Liquid wallet using the embedded native signer. Network sync and sends use the bundled Liquid client when available.'}
+              </BlueText>
+            </>
+          )}
+
           <BlueSpacing20 />
           {!isLoading ? (
             <>
@@ -546,7 +698,9 @@ const WalletsAdd: React.FC = () => {
                 testID="Create"
                 title={loc.wallets.add_create}
                 disabled={
-                  !selectedWalletType || (selectedWalletType === ButtonSelected.OFFCHAIN && (walletBaseURI ?? '').trim().length === 0)
+                  !selectedWalletType ||
+                  (selectedWalletType === ButtonSelected.OFFCHAIN && (walletBaseURI ?? '').trim().length === 0) ||
+                  (selectedWalletType === ButtonSelected.BITASSETS && bitAssetsRpcUrl.trim().length === 0)
                 }
                 onPress={createWallet}
               />
@@ -583,7 +737,10 @@ const styles = StyleSheet.create({
   },
   textInputCommon: {
     flex: 1,
+    minHeight: 44,
+    height: 44,
     marginHorizontal: 8,
+    paddingVertical: 0,
     color: '#81868e',
   },
   buttons: {
@@ -617,6 +774,11 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+  },
+  liquidRpcExplain: {
+    fontSize: 12,
+    color: '#666',
+    marginBottom: 4,
   },
 });
 

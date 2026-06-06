@@ -71,6 +71,8 @@ class MainApplication : Application(), ReactApplication {
                     // add(MyReactNativePackage())
                     add(CustomSegmentedControlPackage())
                     add(SettingsPackage())
+                    add(BitAssetsWalletPackage())
+                    add(LiquidWalletPackage())
                 }
 
             override fun getUseDeveloperSupport() = BuildConfig.DEBUG

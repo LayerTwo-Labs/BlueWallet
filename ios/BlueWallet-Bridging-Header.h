@@ -11,3 +11,5 @@
 #import "NativeEventEmitterSpec.h"
 #import "NativeMenuElementsEmitterSpec.h"
 #import "NativeWidgetHelperSpec.h"
+#import "NativeBitAssetsWalletSpec.h"
+#import "NativeLiquidWalletSpec.h"

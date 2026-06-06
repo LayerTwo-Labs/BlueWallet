@@ -78,6 +78,8 @@ ios/BlueWallet.xcodeproj/xcuserdata/
 # Temporary files created by Metro to check the health of the file watcher
 .metro-health-check*
 artifacts/
+ios/Frameworks/*.xcframework
+android/app/src/main/jniLibs/*/libfloresta_bitassets_wallet.so
 
 # Editors
 .vscode/
@@ -86,6 +88,13 @@ artifacts/
 
 *.mx
 *.realm
+
+# Local fleet/debug artifacts (not source)
+/"$LOG"
+screen.png
+screen2.png
+preview/
+**/release_notes 2.txt
 *.realm.lock
 android/app/.project
 android/.settings/org.eclipse.buildship.core.prefs
@@ -98,3 +107,10 @@ android/app/.classpath
 android/app/.project
 fastlane/README.md
 fastlane/report.xml
+
+# Rust / mobile L1 build outputs (utreexo quic, aarch sim libs, etc. - not source)
+aarch64-apple-ios-sim/
+target/
+**/*.a
+**/libfloresta_bitassets_wallet.so
+

@@ -19,6 +19,9 @@ import { HDSegwitP2SHWallet } from './wallets/hd-segwit-p2sh-wallet';
 import { LegacyWallet } from './wallets/legacy-wallet';
 import { LightningCustodianWallet } from './wallets/lightning-custodian-wallet';
 import { MultisigHDWallet } from './wallets/multisig-hd-wallet';
+import { BitAssetsWallet } from './wallets/bitassets-wallet';
+import { LiquidWallet } from './wallets/liquid-wallet';
+import { Chain } from '../models/bitcoinUnits';
 import { SegwitBech32Wallet } from './wallets/segwit-bech32-wallet';
 import { SegwitP2SHWallet } from './wallets/segwit-p2sh-wallet';
 import { SLIP39LegacyP2PKHWallet, SLIP39SegwitBech32Wallet, SLIP39SegwitP2SHWallet } from './wallets/slip39-wallets';
@@ -31,6 +34,9 @@ import { HDTaprootWallet } from './wallets/hd-taproot-wallet';
 
 let usedBucketNum: boolean | number = false;
 let savingInProgress = 0; // its both a flag and a counter of attempts to write to disk
+let loggedRealmFallbackRead = false;
+let loggedRealmFallbackKey = false;
+let loggedSecureStoreFallbackSave = false;
 
 export type TTXMetadata = {
   [txid: string]: {
@@ -144,8 +150,10 @@ export class BlueApp {
     try {
       return await this.getItem(key);
     } catch (error: any) {
-      console.warn('error reading', key, error.message);
-      console.warn('fallback to realm');
+      if (!loggedRealmFallbackRead) {
+        console.log('SecureKeyStore read unavailable; using Realm fallback', { key, message: error.message });
+        loggedRealmFallbackRead = true;
+      }
       const realmKeyValue = await this.openRealmKeyValue();
       const obj = realmKeyValue.objectForPrimaryKey('KeyValue', key); // search for a realm object with a primary key
       value = obj?.value;
@@ -206,6 +214,8 @@ export class BlueApp {
     if (password === this.cachedPassword) {
       this.cachedPassword = undefined;
       await this.saveToDisk();
+      await this.clearBitAssetsNativeSignerState(this.wallets);
+      await this.clearLiquidNativeSignerState(this.wallets);
       this.wallets = [];
       this.tx_metadata = {};
       this.counterparty_metadata = {};
@@ -235,6 +245,8 @@ export class BlueApp {
    * Encrypts the bucket and saves it storage
    */
   createFakeStorage = async (fakePassword: string): Promise<boolean> => {
+    await this.clearBitAssetsNativeSignerState(this.wallets);
+    await this.clearLiquidNativeSignerState(this.wallets);
     usedBucketNum = false; // resetting currently used bucket so we wont overwrite it
     this.wallets = [];
     this.tx_metadata = {};
@@ -253,6 +265,20 @@ export class BlueApp {
     const bucketsString = JSON.stringify(buckets);
     await this.setItem('data', bucketsString);
     return (await this.getItem('data')) === bucketsString;
+  };
+
+  private clearBitAssetsNativeSignerState = async (wallets: TWallet[], clearOrphanState = false): Promise<void> => {
+    const bitAssetsWallet = wallets.find(wallet => wallet instanceof BitAssetsWallet) as BitAssetsWallet | undefined;
+    if (!bitAssetsWallet && !clearOrphanState) return;
+    const walletWithSigner = bitAssetsWallet ?? new BitAssetsWallet();
+    await walletWithSigner.clearNativeSigner();
+  };
+
+  private clearLiquidNativeSignerState = async (wallets: TWallet[], clearOrphanState = false): Promise<void> => {
+    const liquidWallet = wallets.find(wallet => wallet instanceof LiquidWallet) as LiquidWallet | undefined;
+    if (!liquidWallet && !clearOrphanState) return;
+    const walletWithSigner = liquidWallet ?? new LiquidWallet();
+    await walletWithSigner.clearNativeSigner();
   };
 
   hashIt = (s: string): string => {
@@ -302,13 +328,22 @@ export class BlueApp {
     const cacheFolderPath = RNFS.CachesDirectoryPath; // Path to cache folder
     const service = 'realm_encryption_key';
     let password;
-    const credentials = await Keychain.getGenericPassword({ service });
-    if (credentials) {
-      password = credentials.password;
-    } else {
-      const buf = await randomBytes(64);
-      password = uint8ArrayToHex(buf);
-      await Keychain.setGenericPassword(service, password, { service });
+    try {
+      const credentials = await Keychain.getGenericPassword({ service });
+      if (credentials) {
+        password = credentials.password;
+      } else {
+        const buf = await randomBytes(64);
+        password = uint8ArrayToHex(buf);
+        await Keychain.setGenericPassword(service, password, { service });
+      }
+    } catch (error) {
+      if (!loggedRealmFallbackKey) {
+        console.log('Keychain unavailable for Realm fallback; using local fallback key', error);
+        loggedRealmFallbackKey = true;
+      }
+      const fallbackPassword = this.hashIt('bluewallet-keyvalue-realm-fallback');
+      password = fallbackPassword + fallbackPassword;
     }
 
     const buf = hexToUint8Array(password);
@@ -445,6 +480,14 @@ export class BlueApp {
           case LightningArkWallet.type:
             unserializedWallet = LightningArkWallet.fromJson(key) as unknown as LightningArkWallet;
             break;
+          case BitAssetsWallet.type:
+            unserializedWallet = BitAssetsWallet.fromJson(key) as unknown as BitAssetsWallet;
+            unserializedWallet.init();
+            break;
+          case LiquidWallet.type:
+            unserializedWallet = LiquidWallet.fromJson(key) as unknown as LiquidWallet;
+            unserializedWallet.init();
+            break;
           case LightningCustodianWallet.type: {
             unserializedWallet = LightningCustodianWallet.fromJson(key) as unknown as LightningCustodianWallet;
             let lndhub: false | any = false;
@@ -492,6 +535,12 @@ export class BlueApp {
         }
       }
       if (realm) realm.close();
+      if (!this.wallets.some(wallet => wallet instanceof BitAssetsWallet)) {
+        await this.clearBitAssetsNativeSignerState([], true);
+      }
+      if (!this.wallets.some(wallet => wallet instanceof LiquidWallet)) {
+        await this.clearLiquidNativeSignerState([], true);
+      }
       return true;
     } else {
       return false; // failed loading data or loading/decryptin data
@@ -504,18 +553,35 @@ export class BlueApp {
    *
    * @param wallet {AbstractWallet}
    */
-  deleteWallet = (wallet: TWallet): void => {
+  deleteWallet = async (wallet: TWallet): Promise<void> => {
     const ID = wallet.getID();
     const tempWallets = [];
+    let shouldClearBitAssetsSigner = wallet instanceof BitAssetsWallet;
+    let shouldClearLiquidSigner = wallet instanceof LiquidWallet;
 
     for (const value of this.wallets) {
       if (value.getID() === ID) {
         // the one we should delete
-        // nop
       } else {
         // the one we must keep
+        if (value instanceof BitAssetsWallet) {
+          shouldClearBitAssetsSigner = false;
+        }
+        if (value instanceof LiquidWallet) {
+          shouldClearLiquidSigner = false;
+        }
         tempWallets.push(value);
       }
+    }
+    if (shouldClearBitAssetsSigner) {
+      // The embedded signer is global to the native BitAssets wallet backend. Purge it
+      // only when the last JS BitAssets wallet is removed.
+      await (wallet as BitAssetsWallet).clearNativeSigner();
+    }
+    if (shouldClearLiquidSigner) {
+      // The embedded signer is global to the native Liquid wallet backend. Purge it
+      // only when the last JS Liquid wallet is removed.
+      await (wallet as LiquidWallet).clearNativeSigner();
     }
     this.wallets = tempWallets;
   };
@@ -647,6 +713,7 @@ export class BlueApp {
 
     try {
       const walletsToSave: string[] = []; // serialized wallets
+      const savedWalletIDs = new Set<string>();
       let realm;
       try {
         realm = await this.getRealmForTransactions();
@@ -655,6 +722,14 @@ export class BlueApp {
       }
       for (const key of this.wallets) {
         if (typeof key === 'boolean') continue;
+        const walletID = key.getID?.();
+        if (walletID) {
+          if (savedWalletIDs.has(walletID)) {
+            console.warn(`Skipping duplicate wallet while saving ${walletID}`);
+            continue;
+          }
+          savedWalletIDs.add(walletID);
+        }
         key.prepareForSerialization();
         // @ts-ignore wtf is wallet.current? Does it even exist?
         delete key.current;
@@ -674,6 +749,16 @@ export class BlueApp {
 
         if ('_bip47_instance' in keyCloned) {
           delete keyCloned._bip47_instance; // since it wont be restored into a proper class instance
+        }
+
+        if (key instanceof BitAssetsWallet) {
+          delete (keyCloned as Partial<BitAssetsWallet>).bitassetsInfo;
+          delete (keyCloned as Partial<BitAssetsWallet>).bitassetsUtxos;
+        }
+
+        if (key instanceof LiquidWallet) {
+          delete (keyCloned as Partial<LiquidWallet>).liquidInfo;
+          delete (keyCloned as Partial<LiquidWallet>).liquidUtxos;
         }
 
         walletsToSave.push(JSON.stringify({ ...keyCloned, type: keyCloned.type }));
@@ -720,14 +805,31 @@ export class BlueApp {
         data = newData;
       }
 
-      await this.setItem('data', JSON.stringify(data));
-      await this.setItem(BlueApp.FLAG_ENCRYPTED, this.cachedPassword ? '1' : '');
+      const serializedData = JSON.stringify(data);
+      const encryptedFlag = this.cachedPassword ? '1' : '';
+      let realmBackupSaved = false;
 
-      // now, backing up same data in realm:
+      // Keep the existing Realm fallback current even if SecureKeyStore is unavailable
+      // in unsigned simulator builds or temporarily refuses an update.
       const realmkeyValue = await this.openRealmKeyValue();
-      this.saveToRealmKeyValue(realmkeyValue, 'data', JSON.stringify(data));
-      this.saveToRealmKeyValue(realmkeyValue, BlueApp.FLAG_ENCRYPTED, this.cachedPassword ? '1' : '');
-      realmkeyValue.close();
+      try {
+        this.saveToRealmKeyValue(realmkeyValue, 'data', serializedData);
+        this.saveToRealmKeyValue(realmkeyValue, BlueApp.FLAG_ENCRYPTED, encryptedFlag);
+        realmBackupSaved = true;
+      } finally {
+        realmkeyValue.close();
+      }
+
+      try {
+        await this.setItem('data', serializedData);
+        await this.setItem(BlueApp.FLAG_ENCRYPTED, encryptedFlag);
+      } catch (error) {
+        if (!realmBackupSaved) throw error;
+        if (!loggedSecureStoreFallbackSave) {
+          console.log('SecureKeyStore save failed; data was saved to Realm fallback', error);
+          loggedSecureStoreFallbackSave = true;
+        }
+      }
     } catch (error: any) {
       console.error('save to disk exception:', error.message);
       presentAlert({ message: 'save to disk exception: ' + error.message });
@@ -748,17 +850,32 @@ export class BlueApp {
    */
   fetchWalletBalances = async (index?: number): Promise<void> => {
     console.log('fetchWalletBalances for wallet#', typeof index === 'undefined' ? '(all)' : index);
+    const syncWalletBalance = async (wallet: TWallet) => {
+      await wallet.fetchBalance();
+      if (
+        wallet.chain === Chain.ONCHAIN &&
+        (wallet.type as string) !== BitAssetsWallet.type &&
+        (wallet.type as string) !== LiquidWallet.type &&
+        typeof wallet.fetchUtxo === 'function'
+      ) {
+        await wallet.fetchUtxo();
+      }
+    };
     if (index || index === 0) {
       let c = 0;
       for (const wallet of this.wallets) {
         if (c++ === index) {
-          await wallet.fetchBalance();
+          await syncWalletBalance(wallet);
         }
       }
     } else {
       for (const wallet of this.wallets) {
         console.log('fetching balance for', wallet.getLabel());
-        await wallet.fetchBalance();
+        try {
+          await syncWalletBalance(wallet);
+        } catch (error) {
+          console.error('Failed to fetch balance for wallet', wallet.getLabel(), error);
+        }
       }
     }
   };
@@ -789,10 +906,14 @@ export class BlueApp {
       }
     } else {
       for (const wallet of this.wallets) {
-        await wallet.fetchTransactions();
-        if ('fetchPendingTransactions' in wallet) {
-          await wallet.fetchPendingTransactions();
-          await wallet.fetchUserInvoices();
+        try {
+          await wallet.fetchTransactions();
+          if ('fetchPendingTransactions' in wallet) {
+            await wallet.fetchPendingTransactions();
+            await wallet.fetchUserInvoices();
+          }
+        } catch (error) {
+          console.error('Failed to fetch transactions for wallet', wallet.getLabel(), error);
         }
       }
     }

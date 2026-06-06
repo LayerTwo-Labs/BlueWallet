@@ -69,11 +69,37 @@ class AppDelegate: RCTAppDelegate, UNUserNotificationCenterDelegate {
         return bundleURL()
     }
 
+    private static func embeddedJsBundleURL() -> URL? {
+        if let path = Bundle.main.path(forResource: "main", ofType: "jsbundle") {
+            return URL(fileURLWithPath: path)
+        }
+        let fallback = URL(fileURLWithPath: Bundle.main.bundlePath).appendingPathComponent("main.jsbundle")
+        if FileManager.default.fileExists(atPath: fallback.path) {
+            return fallback
+        }
+        return nil
+    }
+
     override func bundleURL() -> URL? {
+        #if !targetEnvironment(simulator)
+        if let bundledURL = Self.embeddedJsBundleURL() {
+            NSLog("[AppDelegate] Using embedded JS bundle on device: %@", bundledURL.path)
+            return bundledURL
+        }
+        NSLog("[AppDelegate] ERROR: main.jsbundle missing in app bundle on device")
+        return nil
+        #else
         #if DEBUG
+        let useEmbeddedBundle = ProcessInfo.processInfo.arguments.contains("REDWALLET_USE_EMBEDDED_BUNDLE") ||
+            ProcessInfo.processInfo.environment["REDWALLET_USE_EMBEDDED_BUNDLE"] == "1"
+        if useEmbeddedBundle, let bundledURL = Self.embeddedJsBundleURL() {
+            NSLog("[AppDelegate] Using embedded JS bundle on debug simulator: %@", bundledURL.path)
+            return bundledURL
+        }
         return RCTBundleURLProvider.sharedSettings().jsBundleURL(forBundleRoot: "index")
         #else
-        return Bundle.main.url(forResource: "main", withExtension: "jsbundle")
+        return Self.embeddedJsBundleURL()
+        #endif
         #endif
     }
 

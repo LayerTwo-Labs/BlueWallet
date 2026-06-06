@@ -272,6 +272,7 @@ export const WalletCarouselItem: React.FC<WalletCarouselItemProps> = React.memo(
     sizeVariant = 'default',
   }: WalletCarouselItemProps) => {
     const walletLabel = item.getLabel ? item.getLabel() : '';
+    const walletCardTestID = `WalletCard-${walletLabel}`;
     const pressScale = useSharedValue(1.0);
     const dragScale = useSharedValue(isDraggingActive ? dragActiveScale : 1.0);
     const opacityValue = useSharedValue(isSelectedWallet === false ? 0.5 : 1.0);
@@ -393,6 +394,7 @@ export const WalletCarouselItem: React.FC<WalletCarouselItemProps> = React.memo(
 
     return (
       <Animated.View
+        testID={isSelectedWallet ? 'SelectedWalletCard' : undefined}
         style={[
           sizeClass === SizeClass.Large || !horizontal
             ? [iStyles.rootLargeDevice, customStyle]
@@ -402,6 +404,7 @@ export const WalletCarouselItem: React.FC<WalletCarouselItemProps> = React.memo(
       >
         <Pressable
           accessibilityRole="button"
+          accessibilityLabel={walletLabel}
           testID={walletLabel}
           onPressIn={onPressedIn}
           onPressOut={onPressedOut}
@@ -413,6 +416,7 @@ export const WalletCarouselItem: React.FC<WalletCarouselItemProps> = React.memo(
           delayHoverOut={0}
         >
           <View
+            testID={walletCardTestID}
             style={[
               iStyles.shadowContainer,
               isCompact && iStyles.shadowContainerCompact,
@@ -758,7 +762,7 @@ const WalletsCarousel = forwardRef<FlatListRefType, WalletsCarouselProps>((props
     ],
   );
 
-  const keyExtractor = useCallback((item: TWallet, index: number) => (item?.getID ? item.getID() : index.toString()), []);
+  const keyExtractor = useCallback((item: TWallet, index: number) => (item?.getID ? `${item.getID()}-${index}` : index.toString()), []);
 
   const sliderHeight = 195;
 
@@ -769,12 +773,12 @@ const WalletsCarousel = forwardRef<FlatListRefType, WalletsCarouselProps>((props
   }, []);
 
   const renderNonFlatListWallets = useCallback(() => {
-    return data.map(item => {
+    return data.map((item, index) => {
       if (!item) return null;
 
       const content = (
         <View
-          key={!animateChanges ? item.getID() : undefined}
+          key={!animateChanges ? `${item.getID()}-${index}` : undefined}
           ref={(node: View | null) => {
             // Keep existing ref object in map
             walletRefs.current[item.getID()] ??= { current: null };
@@ -806,7 +810,7 @@ const WalletsCarousel = forwardRef<FlatListRefType, WalletsCarouselProps>((props
       if (!animateChanges) return content;
 
       return (
-        <Animated.View key={item.getID()} layout={layoutTransition} entering={enteringTransition} exiting={exitingTransition}>
+        <Animated.View key={`${item.getID()}-${index}`} layout={layoutTransition} entering={enteringTransition} exiting={exitingTransition}>
           {content}
         </Animated.View>
       );
